@@ -1,0 +1,89 @@
+# Batch 12: DC50 data-length series, four arms that differ in one variable (how much of each trajectory trains). 12 jobs.
+# Code and configs: branch batch12-dc50, commit 7907fc9 (each run's provenance.json records the commit that ran). No
+# change under src/ since Batch 11 (66b0033). NOT in the papers (the rewards).
+#
+# SYSTEM AND DATA. DC50: 1280 water molecules in one box with a polymer (only the water was given), 90 ns at 1 ps,
+# constant pressure (the box changes every frame). data/cache/DC50_10ps.npz is NOT in git: 1280 x 8996 x 3 at 10 ps,
+# 138 MB, md5 e3e3ed5ccf2b26a5c0507d7f20a6865d, built by tools/coarsen_cache.py (factor 10, from step 0) from a 1 ps
+# cache of centre-of-mass steps (.tpr masses, molecules made whole along the .tpr bonds, unwrapped with each frame's
+# box: von Buelow, Bullerjahn & Hummer, J. Chem. Phys. 153, 021101 (2020)). Copy it to data/cache/ on the submit node.
+# The 1280 rows are molecules of one box, not independent simulations as PE's 60 are.
+#
+# CONFIGS. Each is configs/batch10_c2_both_paper_var.json (2-block increments critic, M 64, sigma units, noise-use
+# min 0.5 / weight 100, block correlation weight 10, variance reward on, side chain 1024 chains, batch 64, all
+# molecules, no hold-out) with only: n_iterations 100000, full checkpoint at 100000, estimation_time_ps 90000
+# (8192 chains x 141 blocks), window_offset_max_steps, corr_reward_blocks and variance_reward_weight as below.
+# err over 0.2-78 ns and D from the 10-20 ns slope, both against the time-averaged MSD of the whole 0-90 ns record
+# (D_ref = 0.3097e-9 m^2/s).
+#
+# TARGETS, from each arm's own region (the first n x 64 steps of all 1280 molecules, from t = 0), the training
+# code's estimators; SE = bootstrap over molecules (300 resamples). Lags: the run from lag 1 with |rho_k| > 2 SE on
+# the region (rho at n blocks). The variance weight is tools/variance_weight.py's median per arm (d2 0.47 and d8 0.59
+# differ by more than 20 %, so each arm has its own; it grows with the lags because the correlation term it is
+# matched to grows). sigma is the same in every arm: it comes from the first two blocks.
+#   arm        region steps    K    lags (blocks)  w_var  sigma (nm)  V (sigma^2)    rho targets (SE x 1e4)
+#   dc50_d2     128 ( 1.28 ns)    0  1     (2)     0.47   0.16696     31.85 +- 0.70  -0.1815(183)
+#   dc50_d4     256 ( 2.56 ns)  128  1-2   (3)     0.51   0.16696     31.63 +- 0.46  -0.1550(103), -0.0467(118)
+#   dc50_d8     512 ( 5.12 ns)  384  1-3   (4)     0.59   0.16696     31.21 +- 0.43  -0.1586(64), -0.0347(60), -0.0181(64)
+#   dc50_d16   1024 (10.24 ns)  896  1-5   (6)     0.73   0.16696     31.69 +- 0.42  -0.1523(39), -0.0338(37), -0.0207(38),
+#                                                                                    -0.0182(37), -0.0068(38)
+# Notes: d16's lag 5 passes narrowly (2.3 SE at n = 16 blocks; as trained, at 6 blocks, -0.0068 is 1.8 SE). d8's
+# lags 5 and 7 also pass 2 SE but after lag 4, which does not, so they are not used.
+#
+# PREDICTIONS: D at the typical checkpoint near the target-implied D, sigma^2 V (1 + 2 sum rho) / (2 x 640 ps), the D
+# of a process with these block statistics and no correlation beyond the used lags:
+#   dc50_d2 1.43 +- 0.08,  dc50_d4 1.33 +- 0.08,  dc50_d8 1.27 +- 0.05,  dc50_d16 1.20 +- 0.04  (x D_ref)
+# The regions start at t = 0, inside the record's first ~36 ns, which are 5-7 % more mobile at 100 ps than 40-90 ns
+# (audit B, the box shrinking 0.9 % in volume); part of any overshoot against the whole-record reference is that.
+#
+# Reading the results: arm-eval at every 10k on data/cache/DC50_10ps.npz. The rewards train on block variance and
+# block lags 1..L, so var/MD and those rho cannot judge these arms on their own; judge on err, D, the MSD ratio at
+# 10-78 ns, sum rho(4-30) and the latent criteria.
+# Time: PE's c2_both_paper_var ran at 0.062-0.103 s per iteration; the longer side chains of d8 and d16 cost more.
+# Expect 2-5 h per 100k run, one 11 h session. Disk: about 1.5 GB per run (latest.pt and full_100000.pt 375 MB each,
+# ten 72 MB snapshots), about 18 GB for the 12 runs.
+# Submit from the repository root in /home:  condor_submit tools/chtc/batch12.sub
+
+universe                  = container
+container_image           = docker://pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+executable                = tools/chtc/run_train.sh
+should_transfer_files     = YES
+when_to_transfer_output   = ON_EXIT
+checkpoint_exit_code      = 85
+
+request_gpus              = 1
+# The container's PyTorch (2.5.1, CUDA 12.4) has GPU code for compute capability 5.0-9.0 only;
+# newer GPUs fail at the first CUDA call ('no kernel image is available'). 9.0 = H100, 8.9 = L40.
+gpus_minimum_capability   = 7.0
+gpus_maximum_capability   = 9.0
+# gpu2008: its GPU fails every job at the first CUDA call (busy or unavailable), Nov 2026
+requirements              = (Machine != "gpu2008.chtc.wisc.edu")
++WantGPULab               = true
++GPUJobLength             = "short"
+request_cpus              = 2
+request_memory            = 4GB
+request_disk              = 5GB
+
+arguments                 = $(ARM)_c$(Cluster)_seed$(SEED) $(SEED)
+environment               = "MAX_HOURS=11 CONFIG=$(ARM).json DATA=DC50_10ps.npz"
+transfer_input_files      = src, configs/$(ARM).json, data/cache/DC50_10ps.npz
+transfer_checkpoint_files = run_$(ARM)_c$(Cluster)_seed$(SEED)
+transfer_output_files     = run_$(ARM)_c$(Cluster)_seed$(SEED)
+log                       = logs/$(ARM)_c$(Cluster)_seed$(SEED).log
+output                    = logs/$(ARM)_c$(Cluster)_seed$(SEED).out
+error                     = logs/$(ARM)_c$(Cluster)_seed$(SEED).err
+
+queue ARM, SEED from (
+  dc50_d2, 0
+  dc50_d2, 1
+  dc50_d2, 2
+  dc50_d4, 0
+  dc50_d4, 1
+  dc50_d4, 2
+  dc50_d8, 0
+  dc50_d8, 1
+  dc50_d8, 2
+  dc50_d16, 0
+  dc50_d16, 1
+  dc50_d16, 2
+)
