@@ -1,0 +1,47 @@
+# Batch 13 control (optional, submit only if disk allows): each species' full arm with all three reward terms off
+# (noise_use_min 0, corr_reward_blocks 0, variance_reward_weight 0), 3 seeds. 9 jobs, about 8.6 GB.
+# Otherwise identical to dc30_<species>_full in batch13.sub (see its header for the data, targets and reading).
+# Comparing each against its rewarded full arm, seed for seed, shows what the rewards do at 6.4 ns blocks, where the
+# correlation targets are near 0 (on DC50 at 640 ps they cut the D overshoot from 2.10x to 1.38x).
+# Submit from the repository root in /home:  condor_submit tools/chtc/batch13_control.sub
+
+universe                  = container
+container_image           = docker://pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+executable                = tools/chtc/run_train.sh
+should_transfer_files     = YES
+when_to_transfer_output   = ON_EXIT
+checkpoint_exit_code      = 85
+
+request_gpus              = 1
+# The container's PyTorch (2.5.1, CUDA 12.4) has GPU code for compute capability 5.0-9.0 only;
+# newer GPUs fail at the first CUDA call ('no kernel image is available'). 9.0 = H100, 8.9 = L40.
+gpus_minimum_capability   = 7.0
+gpus_maximum_capability   = 9.0
+# gpu2008: its GPU fails every job at the first CUDA call (busy or unavailable), Nov 2026
+requirements              = (Machine != "gpu2008.chtc.wisc.edu")
++WantGPULab               = true
++GPUJobLength             = "short"
+request_cpus              = 2
+request_memory            = 4GB
+request_disk              = 5GB
+
+arguments                 = $(ARM)_c$(Cluster)_seed$(SEED) $(SEED)
+environment               = "MAX_HOURS=11 CONFIG=$(ARM).json DATA=$(DATA)"
+transfer_input_files      = src, configs/$(ARM).json, data/cache/$(DATA)
+transfer_checkpoint_files = run_$(ARM)_c$(Cluster)_seed$(SEED)
+transfer_output_files     = run_$(ARM)_c$(Cluster)_seed$(SEED)
+log                       = logs/$(ARM)_c$(Cluster)_seed$(SEED).log
+output                    = logs/$(ARM)_c$(Cluster)_seed$(SEED).out
+error                     = logs/$(ARM)_c$(Cluster)_seed$(SEED).err
+
+queue ARM, SEED, DATA from (
+  dc30_water_full_none, 0, DC30_water.npz
+  dc30_water_full_none, 1, DC30_water.npz
+  dc30_water_full_none, 2, DC30_water.npz
+  dc30_na_full_none, 0, DC30_NA.npz
+  dc30_na_full_none, 1, DC30_NA.npz
+  dc30_na_full_none, 2, DC30_NA.npz
+  dc30_cl_full_none, 0, DC30_CL.npz
+  dc30_cl_full_none, 1, DC30_CL.npz
+  dc30_cl_full_none, 2, DC30_CL.npz
+)

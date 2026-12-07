@@ -1,0 +1,103 @@
+# Batch 13: DC30 at 100 ps per step, a short screening batch. Water: 2 arms; Na and Cl: 3 arms each; 3 seeds. 24 jobs.
+# Code: branch batch13-dc30 (off batch12-dc50; no change under src/). NOT in the papers (the rewards).
+#
+# SYSTEM AND DATA. DC30: 59 water, 2 Na and 2 Cl in a polymer box (only these were given), 4 independent runs of
+# 100 ns from one starting frame, saved every 100 ps, constant pressure (box 3.57-4.14 nm). The given coordinates were
+# per-atom gmx -pbc nojump, which at constant pressure adds a spurious n * dL to each step (Bullerjahn et al., JCTC
+# 19, 3406 (2023)) and splits the waters. The caches instead use molecules from the .tpr bonds, made whole each frame,
+# .tpr-mass centres of mass and TOR unwrapping (von Buelow, Bullerjahn & Hummer, JCP 153, 021101 (2020)); validated
+# against an independent MDAnalysis route to 5e-6 nm. Not in git; copy to data/cache/ on the submit node:
+#   DC30_water.npz  run 1 only, 59 x 1000 steps    D_ref 0.373e-9 m^2/s (the nojump coordinates would give 0.436)
+#   DC30_NA.npz     runs 1-4,    8 x 1000 steps    D_ref 0.029e-9 (per run 0.018-0.058)
+#   DC30_CL.npz     runs 1-4,    8 x 1000 steps    D_ref 0.024e-9 (per run 0.007-0.051)
+# Each ion sits in a Na2Cl2 cluster in 93-100 % of frames: the 8 Na (8 Cl) are about 4 independent trajectories.
+# At 100 ps and a 3.7 nm box, 0.35 % of water step components exceed 0.45 box lengths (TOR's ambiguity limit is 0.5);
+# misfolded steps, if any, would raise water D. The ions stay below 0.40.
+#
+# CONFIGS. Each is configs/batch10_c2_both_paper_var.json (2-block increments critic, M 64, sigma units, noise-use
+# min 0.5 / weight 100, block correlation weight 10, variance reward on, side chain 1024 chains, batch 64) with only:
+# n_iterations 40000, checkpoint_every 5000 (8 snapshots), no full checkpoint (latest.pt allows a resume),
+# estimation_time_ps 80000 (13 blocks = 83.2 ns), window_offset_max_steps, corr_reward_blocks and
+# variance_reward_weight as below. One block = 64 steps = 6.4 ns; the critic sees 2 blocks = 12.8 ns.
+#
+# TARGETS, from each arm's own region (the first n blocks of every row, from t = 0), training-code estimators;
+# SE = bootstrap (water: molecules; ions: whole runs, 4 runs, so rough). At 6.4 ns no lag-1 correlation passes 2 SE
+# in any arm: every arm uses lag 1 only (corr_reward_blocks 2) with a target near 0.
+#   arm               region         K    windows  sigma (nm)  V (sigma^2)    rho_1 target    w_var  D_implied / D_ref
+#   dc30_water_d2     128 (12.8 ns)    0       59  0.4358      29.6 +- 2.6    -0.082 +- 0.080  0.21   0.98 +- 0.22
+#   dc30_water_full   960 (96 ns)    832    49147  0.4358      26.9 +- 1.1    -0.012 +- 0.017  0.019  1.05 +- 0.05
+#   dc30_na_d4        256 (25.6 ns)  128     1032  0.1951      14.1 +- 2.5    +0.127 +- 0.115  0.43   1.79 +- 0.44
+#   dc30_na_d8        512 (51.2 ns)  384     3080  0.1951      12.2 +- 2.3    +0.049 +- 0.059  0.18   1.36 +- 0.29
+#   dc30_na_full      960 (96 ns)    832     6664  0.1951       9.8 +- 1.1    +0.007 +- 0.059  0.048  1.01 +- 0.18
+#   dc30_cl_d4        256 (25.6 ns)  128     1032  0.1952      13.0 +- 2.2    +0.006 +- 0.105  0.04   1.64 +- 0.41
+#   dc30_cl_d8        512 (51.2 ns)  384     3080  0.1952      11.6 +- 2.2    -0.019 +- 0.067  0.05   1.40 +- 0.38
+#   dc30_cl_full      960 (96 ns)    832     6664  0.1952       9.4 +- 1.2    -0.052 +- 0.063  0.18   1.06 +- 0.23
+# w_var: tools/variance_weight.py's median per arm, as in Batch 12. CAUTION: the rule matches the variance term's
+# gradient to the correlation term's; with targets near 0 that gradient is small and noisy (seed-to-seed ranges up
+# to 30x, e.g. water full 0.004-0.106), so the weights differ between arms by up to 10x for that reason alone. Kept
+# per arm by the owner's choice; arm differences are partly weight differences.
+# Salt d2 was dropped (8 distinct windows). The no-rewards controls are in batch13_control.sub.
+#
+# READING THE RESULTS. arm-eval at every 5k on each arm's own cache (--data data/cache/DC30_<species>.npz). The rewards
+# train on block variance and lag-1, so var/MD and rho_1 cannot judge these arms on their own; judge on err, D, the
+# MSD ratio at 10-78 ns, sum rho(2-12) and the latent criteria. The ion references are uncertain by a factor of about 2
+# (4 independent trajectories); read the ion arms as how the model behaves, not as accurate predictions.
+# Time: PE's c2 arms ran at 0.06-0.10 s per iteration: about 1-1.5 h per 40k run. Disk: about 0.95 GB per run
+# (latest.pt 375 MB, eight 72 MB snapshots), about 23 GB for the 24 runs.
+# Submit from the repository root in /home:  condor_submit tools/chtc/batch13.sub
+
+universe                  = container
+container_image           = docker://pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+executable                = tools/chtc/run_train.sh
+should_transfer_files     = YES
+when_to_transfer_output   = ON_EXIT
+checkpoint_exit_code      = 85
+
+request_gpus              = 1
+# The container's PyTorch (2.5.1, CUDA 12.4) has GPU code for compute capability 5.0-9.0 only;
+# newer GPUs fail at the first CUDA call ('no kernel image is available'). 9.0 = H100, 8.9 = L40.
+gpus_minimum_capability   = 7.0
+gpus_maximum_capability   = 9.0
+# gpu2008: its GPU fails every job at the first CUDA call (busy or unavailable), Nov 2026
+requirements              = (Machine != "gpu2008.chtc.wisc.edu")
++WantGPULab               = true
++GPUJobLength             = "short"
+request_cpus              = 2
+request_memory            = 4GB
+request_disk              = 5GB
+
+arguments                 = $(ARM)_c$(Cluster)_seed$(SEED) $(SEED)
+environment               = "MAX_HOURS=11 CONFIG=$(ARM).json DATA=$(DATA)"
+transfer_input_files      = src, configs/$(ARM).json, data/cache/$(DATA)
+transfer_checkpoint_files = run_$(ARM)_c$(Cluster)_seed$(SEED)
+transfer_output_files     = run_$(ARM)_c$(Cluster)_seed$(SEED)
+log                       = logs/$(ARM)_c$(Cluster)_seed$(SEED).log
+output                    = logs/$(ARM)_c$(Cluster)_seed$(SEED).out
+error                     = logs/$(ARM)_c$(Cluster)_seed$(SEED).err
+
+queue ARM, SEED, DATA from (
+  dc30_water_d2, 0, DC30_water.npz
+  dc30_water_d2, 1, DC30_water.npz
+  dc30_water_d2, 2, DC30_water.npz
+  dc30_water_full, 0, DC30_water.npz
+  dc30_water_full, 1, DC30_water.npz
+  dc30_water_full, 2, DC30_water.npz
+  dc30_na_d4, 0, DC30_NA.npz
+  dc30_na_d4, 1, DC30_NA.npz
+  dc30_na_d4, 2, DC30_NA.npz
+  dc30_na_d8, 0, DC30_NA.npz
+  dc30_na_d8, 1, DC30_NA.npz
+  dc30_na_d8, 2, DC30_NA.npz
+  dc30_na_full, 0, DC30_NA.npz
+  dc30_na_full, 1, DC30_NA.npz
+  dc30_na_full, 2, DC30_NA.npz
+  dc30_cl_d4, 0, DC30_CL.npz
+  dc30_cl_d4, 1, DC30_CL.npz
+  dc30_cl_d4, 2, DC30_CL.npz
+  dc30_cl_d8, 0, DC30_CL.npz
+  dc30_cl_d8, 1, DC30_CL.npz
+  dc30_cl_d8, 2, DC30_CL.npz
+  dc30_cl_full, 0, DC30_CL.npz
+  dc30_cl_full, 1, DC30_CL.npz
+  dc30_cl_full, 2, DC30_CL.npz
+)
