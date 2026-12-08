@@ -1,0 +1,125 @@
+# Batch 14: DC30 at 10 ps, data-length series (how little of each trajectory is enough). Water: d2, d4, d8, d16;
+# Na and Cl: d8, d16, d32, d64 (no arm trains on more than 40.96 ns); a no-rewards control at water d8; 3 seeds. 39 jobs.
+# Code: branch batch14-dc30-10ps (off batch13-dc30; no change under src/). NOT in the papers (the rewards).
+#
+# SYSTEM AND DATA. DC30: 59 water, 2 Na and 2 Cl in a polymer box (only these were given), runs 5-8 (new, independent,
+# the same start frame as runs 1-4), 100 ns each at 10 ps, constant pressure. Not in git; copy to data/cache/:
+#   DC30_10ps_water.npz  run 5 only, 59 x 10000 steps   md5 be36444f7a69e8fe29cddfd674afba7e   D_ref 0.455e-9 m^2/s
+#   DC30_10ps_NA.npz     runs 5-8,    8 x 10000 steps   md5 929766ac748392fc573ac871c4dc5a89   D_ref 0.0152e-9
+#   DC30_10ps_CL.npz     runs 5-8,    8 x 10000 steps   md5 dea61ac87aa2c5cf0986c81371e6e636   D_ref 0.0150e-9
+# Molecules from the .tpr bonds, made whole each frame, .tpr-mass centres of mass, unwrapped in FRACTIONAL coordinates
+# (COM / that frame's box, steps folded to [-0.5, 0.5), times the run's mean box). Not TOR: the box changes about
+# 0.11 nm per 10 ps, uncorrelated between frames, and the barostat scales the coordinates, so TOR's sum picks up the
+# box length at every face crossing; at 10 ps it gave ion D 0.13-0.88e-9 against 0.010-0.037 from the same runs at
+# every 10th frame. Fractional unwrapping gives the same D at both spacings (validated against an independent
+# MDAnalysis route to 2e-5 nm). Ion D per run 0.0025-0.032e-9: the 8 Na (8 Cl) are 4 Na2Cl2 clusters, 4 independent
+# trajectories; Na and Cl move together.
+#
+# CONFIGS. Each is configs/batch10_c2_both_paper_var.json (2-block increments critic, M 64 = 640 ps, sigma units,
+# noise-use min 0.5 / weight 100, block correlation weight 10, variance reward on, side chain 1024 chains, batch 64)
+# with only: n_iterations 100000, checkpoint_every 20000 (5 snapshots), no full checkpoint (latest.pt allows a
+# resume), estimation_time_ps 90000 (as Batch 12), window_offset_max_steps (n - 2) x 64, corr_reward_blocks 2 and
+# variance_reward_weight as below. dc30t_water_d8_none: water d8 with all three reward terms off.
+#
+# TARGETS, from each arm's own region (the first n blocks of every row, from t = 0), training-code estimators;
+# SE = bootstrap (water: molecules; ions: whole runs, 4 runs, so rough). Lags used: the run from lag 1 with
+# |rho_k| > 2 SE, at least lag 1: every arm ends at lag 1. w_var: tools/variance_weight.py's median per arm (each arm's
+# 9 draws within about 1.5x of each other).
+#   arm              region          K   windows  sigma (nm)  V (sigma^2)     rho_1 target      w_var  D_implied / D_ref
+#   dc30t_water_d2    128 ( 1.28 ns)    0     59  0.2276      21.2 +- 1.9   -0.117 +- 0.082 *  0.33   1.44 +- 0.31
+#   dc30t_water_d4    256 ( 2.56 ns)  128   7611  0.2276      16.5 +- 1.3   -0.138 +- 0.042    0.43   1.06 +- 0.17
+#   dc30t_water_d8    512 ( 5.12 ns)  384  22715  0.2276      17.7 +- 1.4   -0.113 +- 0.024    0.34   1.22 +- 0.12
+#   dc30t_water_d16  1024 (10.24 ns)  896  52923  0.2276      16.8 +- 1.1   -0.113 +- 0.017    0.35   1.16 +- 0.08
+#   dc30t_na_d8       512 ( 5.12 ns)  384   3080  0.1344       4.0 +- 0.8   -0.156 +- 0.122 *  0.93   2.5 +- 1.1
+#   dc30t_na_d16     1024 (10.24 ns)  896   7176  0.1344       3.0 +- 0.4   -0.244 +- 0.104    1.7    1.4 +- 0.7
+#   dc30t_na_d32     2048 (20.48 ns) 1920  15368  0.1344       4.3 +- 0.5   -0.260 +- 0.042    1.4    1.9 +- 0.5
+#   dc30t_na_d64     4096 (40.96 ns) 3968  31752  0.1344       4.4 +- 0.4   -0.261 +- 0.017    1.4    1.93 +- 0.23
+#   dc30t_cl_d8       512 ( 5.12 ns)  384   3080  0.1380       4.0 +- 0.6   -0.159 +- 0.118 *  0.94   2.7 +- 1.0
+#   dc30t_cl_d16     1024 (10.24 ns)  896   7176  0.1380       3.3 +- 0.2   -0.262 +- 0.107 *  1.7    1.5 +- 0.7
+#   dc30t_cl_d32     2048 (20.48 ns) 1920  15368  0.1380       4.3 +- 0.4   -0.276 +- 0.050    1.5    1.9 +- 0.5
+#   dc30t_cl_d64     4096 (40.96 ns) 3968  31752  0.1380       4.2 +- 0.2   -0.268 +- 0.021    1.5    1.93 +- 0.22
+# * lag 1 does not pass 2 SE in that region; rewarded anyway (at least lag 1, as in Batch 13).
+# D_implied: sigma^2 V (1 + 2 rho_1) / (2 x 640 ps), the D of a process with these block statistics and no correlation
+# beyond lag 1. Water's MSD turns Brownian near 10 ns, so d16 ends about at the transition. The ions are still
+# subdiffusive at 10-50 ns (local slope about 0.86): no arm reaches their Brownian regime. The ion forecast stays at
+# about 1.9x from d32 to d64: lag 1 (640 ps) is the only lag rewarded, and the ions' anticorrelation runs over many
+# more blocks (later lags do not pass 2 SE with 4 runs). d64 tests whether more data helps without more lags.
+# Batch 13 (100 ps, 6.4 ns blocks): ion D 1.4-1.6x at 25.6 ns, 1.3-1.4x at 51 ns, about 1.0x at 96 ns; the model's D
+# stayed within 10-20 % of its targets' forecast in every arm but water d2 (59 windows, 0.55).
+#
+# READING THE RESULTS. arm-eval at every 20k on each arm's own cache (--data data/cache/DC30_10ps_<species>.npz). The
+# rewards train on block variance and lag 1, so var/MD and rho_1 cannot judge these arms on their own; judge on err,
+# D, the MSD ratio at 10-78 ns, sum rho(2-30) and the latent criteria. Compare water d8 against dc30t_water_d8_none
+# seed for seed. The ion references are uncertain (4 independent trajectories, D per run 0.0025-0.032).
+# Time: PE's c2 arms ran at 0.06-0.10 s per iteration: about 2-3 h per 100k run. Disk: about 0.74 GB per run
+# (latest.pt 375 MB, five 72 MB snapshots), about 29 GB for the 39 runs: clear older outputs from /home first.
+# Submit from the repository root in /home:  condor_submit tools/chtc/batch14.sub
+
+universe                  = container
+container_image           = docker://pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+executable                = tools/chtc/run_train.sh
+should_transfer_files     = YES
+when_to_transfer_output   = ON_EXIT
+checkpoint_exit_code      = 85
+
+request_gpus              = 1
+# The container's PyTorch (2.5.1, CUDA 12.4) has GPU code for compute capability 5.0-9.0 only;
+# newer GPUs fail at the first CUDA call ('no kernel image is available'). 9.0 = H100, 8.9 = L40.
+gpus_minimum_capability   = 7.0
+gpus_maximum_capability   = 9.0
++WantGPULab               = true
++GPUJobLength             = "short"
+request_cpus              = 2
+request_memory            = 4GB
+request_disk              = 5GB
+
+arguments                 = $(ARM)_c$(Cluster)_seed$(SEED) $(SEED)
+environment               = "MAX_HOURS=11 CONFIG=$(ARM).json DATA=$(DATA)"
+transfer_input_files      = src, configs/$(ARM).json, data/cache/$(DATA)
+transfer_checkpoint_files = run_$(ARM)_c$(Cluster)_seed$(SEED)
+transfer_output_files     = run_$(ARM)_c$(Cluster)_seed$(SEED)
+log                       = logs/$(ARM)_c$(Cluster)_seed$(SEED).log
+output                    = logs/$(ARM)_c$(Cluster)_seed$(SEED).out
+error                     = logs/$(ARM)_c$(Cluster)_seed$(SEED).err
+
+queue ARM, SEED, DATA from (
+  dc30t_water_d2, 0, DC30_10ps_water.npz
+  dc30t_water_d2, 1, DC30_10ps_water.npz
+  dc30t_water_d2, 2, DC30_10ps_water.npz
+  dc30t_water_d4, 0, DC30_10ps_water.npz
+  dc30t_water_d4, 1, DC30_10ps_water.npz
+  dc30t_water_d4, 2, DC30_10ps_water.npz
+  dc30t_water_d8, 0, DC30_10ps_water.npz
+  dc30t_water_d8, 1, DC30_10ps_water.npz
+  dc30t_water_d8, 2, DC30_10ps_water.npz
+  dc30t_water_d16, 0, DC30_10ps_water.npz
+  dc30t_water_d16, 1, DC30_10ps_water.npz
+  dc30t_water_d16, 2, DC30_10ps_water.npz
+  dc30t_water_d8_none, 0, DC30_10ps_water.npz
+  dc30t_water_d8_none, 1, DC30_10ps_water.npz
+  dc30t_water_d8_none, 2, DC30_10ps_water.npz
+  dc30t_na_d8, 0, DC30_10ps_NA.npz
+  dc30t_na_d8, 1, DC30_10ps_NA.npz
+  dc30t_na_d8, 2, DC30_10ps_NA.npz
+  dc30t_na_d16, 0, DC30_10ps_NA.npz
+  dc30t_na_d16, 1, DC30_10ps_NA.npz
+  dc30t_na_d16, 2, DC30_10ps_NA.npz
+  dc30t_na_d32, 0, DC30_10ps_NA.npz
+  dc30t_na_d32, 1, DC30_10ps_NA.npz
+  dc30t_na_d32, 2, DC30_10ps_NA.npz
+  dc30t_na_d64, 0, DC30_10ps_NA.npz
+  dc30t_na_d64, 1, DC30_10ps_NA.npz
+  dc30t_na_d64, 2, DC30_10ps_NA.npz
+  dc30t_cl_d8, 0, DC30_10ps_CL.npz
+  dc30t_cl_d8, 1, DC30_10ps_CL.npz
+  dc30t_cl_d8, 2, DC30_10ps_CL.npz
+  dc30t_cl_d16, 0, DC30_10ps_CL.npz
+  dc30t_cl_d16, 1, DC30_10ps_CL.npz
+  dc30t_cl_d16, 2, DC30_10ps_CL.npz
+  dc30t_cl_d32, 0, DC30_10ps_CL.npz
+  dc30t_cl_d32, 1, DC30_10ps_CL.npz
+  dc30t_cl_d32, 2, DC30_10ps_CL.npz
+  dc30t_cl_d64, 0, DC30_10ps_CL.npz
+  dc30t_cl_d64, 1, DC30_10ps_CL.npz
+  dc30t_cl_d64, 2, DC30_10ps_CL.npz
+)
